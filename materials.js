@@ -11,11 +11,14 @@
 // bake's tone curve to scene light, divided by the albedo the bake used (A0) and multiplied by the print's.
 import * as THREE from 'three';
 
+const CORRIDOR = /^(corridor|corr_brick|corr_props|landings)$/;     // bake groups of the corridor (2026-12-01)
+
 const SETS = {           // texture set -> which maps exist (export/textures/detail/<set>_d / _n)
   tile: { d: 1, n: 1 }, ceiling: { d: 1 }, wall: { d: 1 }, beech: { d: 1, n: 1 },
   plastic: { d: 1, n: 1 }, paint: { n: 1 }, linen: { d: 1 },
   rubber: { d: 1, n: 1 }, brushed: { d: 1, n: 1 }, fabric: { d: 1 }, cardboard: { d: 1 }, paper: { d: 1 },
   pegboard: { d: 1 }, leather: { d: 1, n: 1 }, tread: { d: 1, n: 1 }, chain: { d: 1, n: 1 },
+  brick: { d: 1 },
 };
 // rough: base roughness; roughK/roughT: darker detail (joints) gets rougher; spec: reflection strength;
 // ns: normal map strength; f0: reflectance at normal incidence (0.04 for paint, plastic, glaze, varnish)
@@ -45,6 +48,7 @@ const CLASSES = {
   cardboard: { set: 'cardboard', matte: 1 },
   paper:     { set: 'paper', matte: 1 },
   pegboard:  { set: 'pegboard', matte: 1 },
+  brick:     { set: 'brick', matte: 1 },       // corridor (2026-12-01)
   matte:     { matte: 1 },
 };
 
@@ -54,9 +58,11 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
     if (!o.isMesh || !o.material) return;
     const nm = o.material.name || '';
     const m = /^M_(\w+?)__(\w+)$/.exec(nm);
-    if (m && /^(dk|st)_/.test(m[2]) && o.material.map) items.push({ o, cls: m[2] });
-    else if (m && CLASSES[m[2]] && o.material.map) items.push({ o, cls: m[2] });
-    else if (nm === 'M_glass') items.push({ o, cls: 'glass' });
+    // the corridor (2026-12-01) reflects its own probe, not the classroom's
+    const corr = (m && CORRIDOR.test(m[1])) || /^(Corr|Land)/.test(o.name);
+    if (m && /^(dk|st)_/.test(m[2]) && o.material.map) items.push({ o, cls: m[2], corr });
+    else if (m && CLASSES[m[2]] && o.material.map) items.push({ o, cls: m[2], corr });
+    else if (nm === 'M_glass') items.push({ o, cls: 'glass', corr });
   });
   if (!items.length) return { upgraded: 0 };          // an older GLB without surface classes
   const q = opts.q || new URLSearchParams();
@@ -67,7 +73,12 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
   gltf.scene.traverse((o) => { if (o.isMesh && /^M_walls__/.test(o.material.name)) box.expandByObject(o); });
   const probe = box.getCenter(new THREE.Vector3());
   probe.y = 1.45;
-  const env = lite ? null : captureProbe(renderer, scene, gltf.scene, probe);
+  const envRoom = lite ? null : captureProbe(renderer, scene, gltf.scene, probe);
+  // corridor: its shell's box and a smaller probe in its middle
+  const cbox = new THREE.Box3();
+  gltf.scene.traverse((o) => { if (o.isMesh && /^M_(corridor|corr_brick)__/.test(o.material.name)) cbox.expandByObject(o); });
+  const cprobe = cbox.isEmpty() ? null : cbox.getCenter(new THREE.Vector3()).setY(1.45);
+  const envCorr = lite || !cprobe ? null : captureProbe(renderer, scene, gltf.scene, cprobe, 256);
 
   // detail textures (shared)
   const ext = opts.vr ? 'ktx2' : 'jpg';
@@ -88,9 +99,12 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
     return cache.get(url);
   };
   const base = 'textures/detail/';
-  const uniforms = {
+  const uRoom = {
     uBoxMin: { value: box.min.clone() }, uBoxMax: { value: box.max.clone() }, uProbe: { value: probe.clone() },
   };
+  const uCorr = cprobe ? {
+    uBoxMin: { value: cbox.min.clone() }, uBoxMax: { value: cbox.max.clone() }, uProbe: { value: cprobe.clone() },
+  } : uRoom;
 
   // prints: atlas (colour + coverage), emission atlas (half size), and the bake's tone curve
   const prints = items.some((it) => /^(dk|st)_/.test(it.cls))
@@ -114,7 +128,8 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
 
   let n = 0;
   const swaps = [];       // [mesh, full material, light material] for the automatic fallback in VR
-  await Promise.all(items.map(async ({ o, cls }) => {
+  await Promise.all(items.map(async ({ o, cls, corr }) => {
+    const env = corr && cprobe ? envCorr : envRoom, uniforms = corr ? uCorr : uRoom;
     const old = o.material;
     const pm = /^(dk|st)_(\w+)$/.exec(cls);
     if (pm) {
@@ -171,8 +186,8 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
 // Cube map of the room seen from the probe, with the baked look. Lamps and windows are clipped to 1.0 in the
 // baked textures, so their brightness is expanded back (pseudo-HDR) before filtering: their reflections in
 // the glazed tiles and the screens then read as light sources, not grey patches.
-function captureProbe(renderer, scene, root, pos) {
-  const rt = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType, generateMipmaps: false });
+function captureProbe(renderer, scene, root, pos, size = 512) {
+  const rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: false });
   const cam = new THREE.CubeCamera(0.05, 200, rt);
   cam.position.copy(pos);
   const swaps = [];
