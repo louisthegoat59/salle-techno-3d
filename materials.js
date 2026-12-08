@@ -11,7 +11,16 @@
 // bake's tone curve to scene light, divided by the albedo the bake used (A0) and multiplied by the print's.
 import * as THREE from 'three';
 
-const CORRIDOR = /^(corridor|corr_brick|corr_props|landings)$/;     // bake groups of the corridor (2026-12-01)
+// Reflection probes besides the classroom's (2026-12-07, the rest of the floor: build/batiment.py, batiment.glb):
+// each zone's bake groups reflect a cube map captured in the middle of the zone's shell, box-projected on it.
+const ZONES = [
+  { groups: /^b_(corr|brick|cprops|land|atrium|aprops)$/, box: /^M_b_corr__/ },   // corridor (+ the atrium)
+  { groups: /^b_store(_f)?$/, box: /^M_b_store__/ },                               // storage room
+  { groups: /^b_labo(_f)?$/, box: /^M_b_labo__/ },                                 // research lab
+  // stair hall; its shell now reaches the half landing and floor 2's lobby, so the probe stays in the hall,
+  // the only part you walk in (at = Blender x, y)
+  { groups: /^b_stairs$/, box: /^M_b_stairs__/, at: [-23.35, -5.0] },
+];
 
 const SETS = {           // texture set -> which maps exist (export/textures/detail/<set>_d / _n)
   tile: { d: 1, n: 1 }, ceiling: { d: 1 }, wall: { d: 1 }, beech: { d: 1, n: 1 },
@@ -58,11 +67,12 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
     if (!o.isMesh || !o.material) return;
     const nm = o.material.name || '';
     const m = /^M_(\w+?)__(\w+)$/.exec(nm);
-    // the corridor (2026-12-01) reflects its own probe, not the classroom's
-    const corr = (m && CORRIDOR.test(m[1])) || /^(Corr|Land)/.test(o.name);
-    if (m && /^(dk|st)_/.test(m[2]) && o.material.map) items.push({ o, cls: m[2], corr });
-    else if (m && CLASSES[m[2]] && o.material.map) items.push({ o, cls: m[2], corr });
-    else if (nm === 'M_glass') items.push({ o, cls: 'glass', corr });
+    // the rest of the floor reflects its own zone's probe, not the classroom's (zone -1)
+    let zone = m ? ZONES.findIndex((z) => z.groups.test(m[1])) : -1;
+    if (zone < 0 && /^(BGlass_|LandGlass_)/.test(o.name)) zone = 0;
+    if (m && /^(dk|st)_/.test(m[2]) && o.material.map) items.push({ o, cls: m[2], zone });
+    else if (m && CLASSES[m[2]] && o.material.map) items.push({ o, cls: m[2], zone });
+    else if (nm === 'M_glass') items.push({ o, cls: 'glass', zone });
   });
   if (!items.length) return { upgraded: 0 };          // an older GLB without surface classes
   const q = opts.q || new URLSearchParams();
@@ -74,11 +84,18 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
   const probe = box.getCenter(new THREE.Vector3());
   probe.y = 1.45;
   const envRoom = lite ? null : captureProbe(renderer, scene, gltf.scene, probe);
-  // corridor: its shell's box and a smaller probe in its middle
-  const cbox = new THREE.Box3();
-  gltf.scene.traverse((o) => { if (o.isMesh && /^M_(corridor|corr_brick)__/.test(o.material.name)) cbox.expandByObject(o); });
-  const cprobe = cbox.isEmpty() ? null : cbox.getCenter(new THREE.Vector3()).setY(1.45);
-  const envCorr = lite || !cprobe ? null : captureProbe(renderer, scene, gltf.scene, cprobe, 256);
+  // the other zones: their shell's box and a smaller probe in its middle, at chest height
+  const zones = ZONES.map((z, i) => {
+    if (!items.some((it) => it.zone === i)) return null;
+    const zb = new THREE.Box3();
+    gltf.scene.traverse((o) => { if (o.isMesh && z.box.test(o.material.name)) zb.expandByObject(o); });
+    if (zb.isEmpty()) return null;
+    const p = z.at ? new THREE.Vector3(z.at[0], 1.45, -z.at[1]) : zb.getCenter(new THREE.Vector3()).setY(1.45);
+    return {
+      env: lite ? null : captureProbe(renderer, scene, gltf.scene, p, 256),
+      u: { uBoxMin: { value: zb.min.clone() }, uBoxMax: { value: zb.max.clone() }, uProbe: { value: p.clone() } },
+    };
+  });
 
   // detail textures (shared)
   const ext = opts.vr ? 'ktx2' : 'jpg';
@@ -102,9 +119,6 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
   const uRoom = {
     uBoxMin: { value: box.min.clone() }, uBoxMax: { value: box.max.clone() }, uProbe: { value: probe.clone() },
   };
-  const uCorr = cprobe ? {
-    uBoxMin: { value: cbox.min.clone() }, uBoxMax: { value: cbox.max.clone() }, uProbe: { value: cprobe.clone() },
-  } : uRoom;
 
   // prints: atlas (colour + coverage), emission atlas (half size), and the bake's tone curve
   const prints = items.some((it) => /^(dk|st)_/.test(it.cls))
@@ -128,8 +142,9 @@ export async function upgradeMaterials(gltf, renderer, scene, opts = {}) {
 
   let n = 0;
   const swaps = [];       // [mesh, full material, light material] for the automatic fallback in VR
-  await Promise.all(items.map(async ({ o, cls, corr }) => {
-    const env = corr && cprobe ? envCorr : envRoom, uniforms = corr ? uCorr : uRoom;
+  await Promise.all(items.map(async ({ o, cls, zone }) => {
+    const Z = zone >= 0 ? zones[zone] : null;
+    const env = Z ? Z.env : envRoom, uniforms = Z ? Z.u : uRoom;
     const old = o.material;
     const pm = /^(dk|st)_(\w+)$/.exec(cls);
     if (pm) {

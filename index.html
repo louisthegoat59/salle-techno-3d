@@ -46,6 +46,8 @@
   <p id="vrhelp" class="hidden">En VR : joystick gauche pour marcher, joystick droit pour tourner,
     gâchette (ou pincer) puis relâcher pour se téléporter.</p>
   <p id="vrhint" class="hidden"></p>
+  <p id="plan">La porte ouverte près de l'éolienne mène au couloir du 3<sup>e</sup> étage (le labo, l'autre salle,
+    l'escalier) ; celle du fond, près du skate, au stockage.</p>
   <div id="bar"><i></i></div>
 </div></div>
 <div id="joy" class="hidden"><i></i></div>
@@ -74,6 +76,9 @@ const touch = q.has('touch') || (navigator.maxTouchPoints > 0 && matchMedia('(po
 // Headsets, phones and tablets get the KTX2 build (GPU-compressed textures: 4-8x less video memory, no JPEG
 // decoding): a phone runs out of video memory with the JPEG one.
 const file = q.get('glb') || ((xrOK || touch) && !q.has('jpeg') ? 'salle_techno_vr.glb' : 'salle_techno.glb');
+// the rest of the third floor (2026-12-07: storage room, corridor, atrium, two classrooms, stairs) is its own GLB,
+// so each headset file stays under GitHub's 100 MB; ?seul loads the classroom alone
+const fileB = q.has('seul') || !file.includes('salle_techno') ? null : file.replace('salle_techno', 'batiment');
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -124,7 +129,7 @@ if (q.get('cam')) {   // cam=x,y,z,tx,ty,tz in Blender coordinates (used for scr
 // ------------------------------------------------------------------ walkable plan
 // Occupancy grid of the plan (Blender x, y), 5 cm cells: everything between ankle and head height blocks,
 // grown by the body radius. Built from the model itself, so walls, desks, chairs and bikes all stop you.
-const G = { x0: -0.3, y0: -2.4, c: 0.05, nx: 0, ny: 0, free: null };     // y0: the corridor (2026-12-01)
+const G = { x0: -25.0, y0: -10.1, c: 0.05, nx: 0, ny: 0, free: null };   // the whole floor (2026-12-07)
 function buildGrid(root) {
   const x1 = 17.9, y1 = 7.1;
   const nx = Math.ceil((x1 - G.x0) / G.c), ny = Math.ceil((y1 - G.y0) / G.c);
@@ -161,10 +166,18 @@ function buildGrid(root) {
   }
   Object.assign(G, { nx, ny, free });
 }
-// walkable(x, y) in Blender plan coordinates: the classroom, the corridor (build/corridor.py) and door D2 between
+// walkable(x, y) in Blender plan coordinates (build/batiment.py): the classroom, the storage room through the
+// open door at the back, the corridor from the glazed doors to the stair hall, the lab and the other classroom
+// through their open doors. Walls and furniture are the grid's job; these zones keep you inside the model
+// (the flight down and the shut doors are left out: you look down the stairs from the hall).
+const DOORWAYS = [[8.30, 9.32], [-2.12, -1.10], [-6.08, -5.06]];
 const inRoom = (x, y) => (x > 0.15 && x < 17.45 && y > 0.15 && y < 6.65 && !(x > 9.3 && x < 9.9 && y < 1.95))
-  || (x > 0.03 && x < 12.95 && y > -1.97 && y < -0.12)
-  || (x > 8.30 && x < 9.32 && y >= -0.2 && y <= 0.2);
+  || (x > -22.25 && x < 12.95 && y > -1.97 && y < -0.12)                          // corridor + dark corridor
+  || (x > -24.45 && x < -22.2 && y > -9.75 && y < -0.27)                          // stair hall, to the edge of the flight
+  || DOORWAYS.some(([a, b]) => x > a && x < b && y >= -0.2 && y <= 0.2)
+  || (x >= -0.3 && x <= 0.3 && y > 5.70 && y < 6.64)                              // classroom <-> storage
+  || (x > -4.47 && x < -0.27 && y > 0.15 && y < 6.65)                             // storage room
+  || (x > -11.79 && x < -4.89 && y > 0.15 && y < 6.65);                           // lab
 function walkable(x, y) {
   if (!inRoom(x, y)) return false;
   if (!G.free) return true;
@@ -194,23 +207,31 @@ const bar = document.querySelector('#bar i'), msg = document.getElementById('msg
 const vrBtn = document.getElementById('vr');
 let world = null, ready = false;
 const MB = (n) => (n / 1e6).toFixed(0);
+const prog = {};      // bytes loaded / total per file: one bar for both
 function loadGLB(name) {
   // No cache-buster: serve.py sends no-cache (the browser revalidates after a re-bake), and on GitHub Pages
   // a returning visitor must not download 30-70 MB again.
   return new Promise((res, rej) => loader.load(name, res, (e) => {
     if (!e.total) return;
-    bar.style.width = (100 * e.loaded / e.total).toFixed(0) + '%';
-    msg.textContent = `Chargement… ${MB(e.loaded)} / ${MB(e.total)} Mo`;
+    prog[name] = [e.loaded, e.total];
+    const [l, t] = Object.values(prog).reduce((a, v) => [a[0] + v[0], a[1] + v[1]], [0, 0]);
+    bar.style.width = (100 * l / t).toFixed(0) + '%';
+    msg.textContent = `Chargement… ${MB(l)} / ${MB(t)} Mo`;
   }, rej));
 }
+async function loadPair(a, b) {
+  return Promise.all([loadGLB(a), b ? loadGLB(b).catch((err) => { console.warn('no', b, err.message); return null; }) : null]);
+}
 async function start() {
-  let gltf, loaded = file;
-  try { gltf = await loadGLB(file); }
+  let gltf, gltfB, loaded = file;
+  try { [gltf, gltfB] = await loadPair(file, fileB); }
   catch (err) {
     if (file === 'salle_techno.glb') throw err;
     console.warn('falling back to the JPEG build:', err.message);
-    gltf = await loadGLB(loaded = 'salle_techno.glb');
+    for (const k in prog) delete prog[k];
+    [gltf, gltfB] = await loadPair(loaded = 'salle_techno.glb', fileB && 'batiment.glb');
   }
+  if (gltfB) gltf.scene.add(gltfB.scene);        // one world: grid, probes and materials see the whole floor
   const aniso = renderer.capabilities.getMaxAnisotropy();
   gltf.scene.traverse((o) => {
     if (!o.isMesh) return;
