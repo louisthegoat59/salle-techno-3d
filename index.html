@@ -46,8 +46,8 @@
   <p id="vrhelp" class="hidden">En VR : joystick gauche pour marcher, joystick droit pour tourner,
     gâchette (ou pincer) puis relâcher pour se téléporter.</p>
   <p id="vrhint" class="hidden"></p>
-  <p id="plan">La porte ouverte près de l'éolienne mène au couloir du 3<sup>e</sup> étage (le labo, l'autre salle,
-    l'escalier) ; celle du fond, près du skate, au stockage.</p>
+  <p id="plan">La porte ouverte près de l'éolienne mène au couloir du 3<sup>e</sup> étage (le labo,
+    l'escalier, qu'on peut descendre) ; celle du fond, près du skate, au stockage.</p>
   <div id="bar"><i></i></div>
 </div></div>
 <div id="joy" class="hidden"><i></i></div>
@@ -114,6 +114,8 @@ scene.add(rig);
 const B = (x, y, z) => new THREE.Vector3(x, z, -y);
 const EYE = 1.6;
 let pos = B(1.6, 3.35, EYE), yaw = 0, pitch = 0;
+// the floor you stand on (Blender z): the eye follows it once you walk (screenshot views keep their height)
+let fz = 0, walked = false;
 function lookAt(t) {
   const d = t.clone().sub(pos);
   yaw = Math.atan2(-d.x, -d.z);
@@ -169,7 +171,7 @@ function buildGrid(root) {
 // walkable(x, y) in Blender plan coordinates (build/batiment.py): the classroom, the storage room through the
 // open door at the back, the corridor from the glazed doors to the stair hall, the lab and the other classroom
 // through their open doors. Walls and furniture are the grid's job; these zones keep you inside the model
-// (the flight down and the shut doors are left out: you look down the stairs from the hall).
+// (the shut doors are left out). The stairs and the floors below them are in the next block.
 const DOORWAYS = [[8.30, 9.32], [-2.12, -1.10], [-6.08, -5.06]];
 const inRoom = (x, y) => (x > 0.15 && x < 17.45 && y > 0.15 && y < 6.65 && !(x > 9.3 && x < 9.9 && y < 1.95))
   || (x > -22.25 && x < 12.95 && y > -1.97 && y < -0.12)                          // corridor + dark corridor
@@ -178,8 +180,16 @@ const inRoom = (x, y) => (x > 0.15 && x < 17.45 && y > 0.15 && y < 6.65 && !(x >
   || (x >= -0.3 && x <= 0.3 && y > 5.70 && y < 6.64)                              // classroom <-> storage
   || (x > -4.47 && x < -0.27 && y > 0.15 && y < 6.65)                             // storage room
   || (x > -11.79 && x < -4.89 && y > 0.15 && y < 6.65);                           // lab
-function walkable(x, y) {
-  if (!inRoom(x, y)) return false;
+// walkable(x, y, fz): fz is the floor you are on (Blender z), so the hall and the lower landing under it, at
+// the same x, y, stay apart
+function walkable(x, y, fz = 0) {
+  const w = where(x, y, fz);
+  if (!w) return false;
+  if (w[0] > 0) {
+    if (!L.free) return true;
+    const k = Math.floor((x - L.x0) / L.c), j = Math.floor((y - L.y0) / L.c);
+    return k >= 0 && j >= 0 && k < L.nx && j < L.ny && L.free[w[0] - 1][j * L.nx + k] === 1;
+  }
   if (!G.free) return true;
   const k = Math.floor((x - G.x0) / G.c), j = Math.floor((y - G.y0) / G.c);
   return k >= 0 && j >= 0 && k < G.nx && j < G.ny && G.free[j * G.nx + k] === 1;
@@ -192,6 +202,140 @@ function nearestWalkable(x, y) {
       if (walkable(xx, yy)) return [xx, yy];
     }
   return [x, y];
+}
+
+// ------------------------------------------------------------------ the stairs and the floors below (2026-12-09)
+// "fais que je puisse descendre l'escalier en marchant". Blender plan and heights (build/batiment.py): flight 1
+// goes +x from the hall (0) down to the landing (-1.6); straight on, the passage, the floor-2 corridor and the far
+// gallery (-1.6) to the glazed end; flight 2 goes back -x from the landing down to the lower landing under the
+// hall (-3.2). On a flight the floor is a ramp through the middle of the risers (16 / 30), so the eye glides down
+// and every tread and nosing stays under the 12 cm the grid ignores.
+const S = { XHE: -22.10, XB1: -19.40, XLE: -17.00, XLL: -23.90, XEND: 13.32, YS1: -2.34, YS0: -5.40, YSP: -5.60,
+  YS2: -7.60, YFAR: -6.14, YGAL: -4.34, ZMID: -1.60, ZLOW: -3.20 };
+const SLOPE = 0.16 / 0.30;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ramp1 = (x) => clamp(-(x - (S.XHE - 0.15)) * SLOPE, S.ZMID, 0);
+const ramp2 = (x) => clamp(S.ZMID - (S.XB1 + 0.15 - x) * SLOPE, S.ZLOW, S.ZMID);
+// layer 1: flights, landing, passage, floor 2, gallery (none above another); layer 2: the lower landing, under
+// the hall. Each floor is defined beyond its zone so the walls around it land in its grid.
+const floorA = (x, y) => (x > S.XLE ? S.ZMID : y > (S.YS0 + S.YSP) / 2 ? ramp1(x) : ramp2(x));
+const floorB = (x) => ramp2(x);
+const inA = (x, y) => (x > -22.25 && x < S.XB1 && y > S.YS0 && y < S.YS1)          // flight 1
+  || (x >= S.XHE && x < S.XB1 && y > S.YS2 && y < S.YSP)                            // flight 2
+  || (x >= S.XB1 && x <= S.XLE && y > S.YS2 && y < S.YS1)                           // landing
+  || (x > S.XLE - 0.05 && x < S.XEND && y > S.YFAR && y < S.YGAL);                  // passage, floor 2, gallery
+const inB = (x, y) => x > S.XLL && x < S.XHE + 0.6 && y > S.YS2 && y < S.YSP;       // lower landing, flight 2's foot
+// the floor at (x, y) nearest to fz, within a step: [layer, height] (layer 0 = the third floor's rooms), or null
+function where(x, y, fz = 0) {
+  let best = null, d = 0.5;
+  const c = (l, h) => { const e = Math.abs(h - fz); if (e < d) { d = e; best = [l, h]; } };
+  if (inRoom(x, y)) c(0, 0);
+  if (inA(x, y)) c(1, floorA(x, y));
+  if (inB(x, y)) c(2, floorB(x));
+  return best;
+}
+// the highest floor at (x, y) that is not above z (a teleport arc lands on it), or null outside every zone
+function floorUnder(x, y, z) {
+  let h = null;
+  const c = (v) => { if (v <= z + 0.05 && (h === null || v > h)) h = v; };
+  if (inRoom(x, y)) c(0);
+  if (inA(x, y)) c(floorA(x, y));
+  if (inB(x, y)) c(floorB(x));
+  return h;
+}
+// Occupancy of the stairwell and the floors below, one grid per layer, each cell against its own floor (what is
+// between 12 cm and 1.75 m above it blocks). Sloped and horizontal faces count only where they are over the cell
+// (a tread spans a whole step of the ramp), upright ones along their footprint; nothing is too long (the gallery's
+// 24 m handrail must stop you).
+const L = { x0: -24.0, y0: -7.8, x1: 13.5, y1: -2.1, c: 0.05, nx: 0, ny: 0, free: null };
+function buildLowGrid(root) {
+  const { x0, y0, c } = L;
+  const nx = Math.ceil((L.x1 - x0) / c), ny = Math.ceil((L.y1 - y0) / c);
+  const fl = [new Float32Array(nx * ny), new Float32Array(nx * ny)];
+  for (let j = 0; j < ny; j++) for (let k = 0; k < nx; k++) {
+    const x = x0 + (k + 0.5) * c, y = y0 + (j + 0.5) * c;
+    fl[0][j * nx + k] = floorA(x, y);
+    fl[1][j * nx + k] = x < S.XHE + 0.9 ? floorB(x) : NaN;
+  }
+  const occ = [new Uint8Array(nx * ny), new Uint8Array(nx * ny)];
+  const P = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const X = [0, 0, 0], Y = [0, 0, 0], Z = [0, 0, 0];
+  const tol = c * 0.72, box = new THREE.Box3();
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    if (!o.isMesh || /exterior/i.test(o.name + (o.material?.name || ''))) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    if (box.max.x < x0 || box.min.x > L.x1 || -box.max.z > L.y1 || -box.min.z < y0
+      || box.max.y < S.ZLOW + 0.12 || box.min.y > 1.75) return;
+    const pa = o.geometry.attributes.position, ix = o.geometry.index, n = ix ? ix.count : pa.count;
+    for (let i = 0; i < n; i += 3) {
+      for (let v = 0; v < 3; v++) {
+        P[v].fromBufferAttribute(pa, ix ? ix.getX(i + v) : i + v).applyMatrix4(o.matrixWorld);
+        X[v] = P[v].x; Y[v] = -P[v].z; Z[v] = P[v].y;
+      }
+      const zmin = Math.min(Z[0], Z[1], Z[2]), zmax = Math.max(Z[0], Z[1], Z[2]);
+      if (zmax < S.ZLOW + 0.12 || zmin > 1.75) continue;
+      const k0 = Math.max(0, Math.floor((Math.min(X[0], X[1], X[2]) - tol - x0) / c));
+      const k1 = Math.min(nx - 1, Math.floor((Math.max(X[0], X[1], X[2]) + tol - x0) / c));
+      const j0 = Math.max(0, Math.floor((Math.min(Y[0], Y[1], Y[2]) - tol - y0) / c));
+      const j1 = Math.min(ny - 1, Math.floor((Math.max(Y[0], Y[1], Y[2]) + tol - y0) / c));
+      if (k0 > k1 || j0 > j1) continue;
+      const ux = X[1] - X[0], uy = Y[1] - Y[0], uz = Z[1] - Z[0], vx = X[2] - X[0], vy = Y[2] - Y[0], vz = Z[2] - Z[0];
+      const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+      const flat = Math.abs(cz) > 0.02 * Math.hypot(cx, cy, cz);
+      let gx = 0, gy = 0, slack = 0, s = 1, ex = [], sa = 0, sb = 0;
+      if (flat) {                                    // z over the cell from the plane, edges with a margin
+        gx = -cx / cz; gy = -cy / cz; slack = (Math.abs(gx) + Math.abs(gy)) * c / 2; s = Math.sign(cz);
+        for (let e = 0; e < 3; e++) {
+          const a = e, b = (e + 1) % 3, dx = X[b] - X[a], dy = Y[b] - Y[a], len = Math.hypot(dx, dy) || 1e-9;
+          ex.push([X[a], Y[a], dx / len, dy / len]);
+        }
+      } else {                                       // upright: the footprint is its longest edge in plan
+        let best = -1;
+        for (let e = 0; e < 3; e++) {
+          const a = e, b = (e + 1) % 3, l = Math.hypot(X[b] - X[a], Y[b] - Y[a]);
+          if (l > best) { best = l; sa = a; sb = b; }
+        }
+      }
+      for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) {
+        const px = x0 + (k + 0.5) * c, py = y0 + (j + 0.5) * c;
+        let lo = zmin, hi = zmax;
+        if (flat) {
+          let inside = true;
+          for (const [ax, ay, dx, dy] of ex) if (s * (dx * (py - ay) - dy * (px - ax)) < -tol) { inside = false; break; }
+          if (!inside) continue;
+          const zc = clamp(Z[0] + gx * (px - X[0]) + gy * (py - Y[0]), zmin, zmax);
+          lo = Math.max(zmin, zc - slack); hi = Math.min(zmax, zc + slack);
+        } else {
+          const ax = X[sa], ay = Y[sa], dx = X[sb] - ax, dy = Y[sb] - ay, l2 = dx * dx + dy * dy;
+          const t = l2 > 1e-12 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
+          if (Math.hypot(px - ax - t * dx, py - ay - t * dy) > tol) continue;
+        }
+        const idx = j * nx + k;
+        for (let l = 0; l < 2; l++) {
+          const f = fl[l][idx];
+          if (hi > f + 0.12 && lo < f + 1.75) occ[l][idx] = 1;
+        }
+      }
+    }
+  });
+  // grow by the body radius (22 cm), as on the third floor
+  const r = Math.round(0.22 / c), off = [];
+  for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) if (di * di + dj * dj <= r * r) off.push([di, dj]);
+  const free = occ.map((oc) => {
+    const fr = new Uint8Array(nx * ny);
+    for (let j = 0; j < ny; j++) for (let k = 0; k < nx; k++) {
+      let ok = 1;
+      for (const [di, dj] of off) {
+        const kk = k + di, jj = j + dj;
+        if (kk < 0 || jj < 0 || kk >= nx || jj >= ny || oc[jj * nx + kk]) { ok = 0; break; }
+      }
+      fr[j * nx + k] = ok;
+    }
+    return fr;
+  });
+  Object.assign(L, { nx, ny, free });
 }
 
 // ------------------------------------------------------------------ loading
@@ -242,6 +386,9 @@ async function start() {
   world = gltf.scene;
   scene.add(world);
   buildGrid(world);
+  const tg = performance.now();
+  buildLowGrid(world);
+  console.log(`stairs grid ${(performance.now() - tg).toFixed(0)} ms`);
   const [sx, sy] = nearestWalkable(pos.x, -pos.z);
   pos.x = sx; pos.z = -sy;
   msg.textContent = 'Chargement des détails…';
@@ -347,14 +494,18 @@ function desktopStep(dt) {
     f -= stick.y * g; s += stick.x * g; speed = 1.8;
   }
   if (f || s) {
+    if (!walked) { fz = where(pos.x, -pos.z, pos.y - EYE)?.[1] ?? fz; walked = true; }
     const sp = speed * dt;
-    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-    const nx = pos.x + (fx * f + Math.cos(yaw) * s) * sp;
-    const nz = pos.z + (fz * f - Math.sin(yaw) * s) * sp;
-    const stuck = !walkable(pos.x, -pos.z);          // never trap someone who starts inside furniture
-    if (stuck || walkable(nx, -pos.z)) pos.x = nx;
-    if (stuck || walkable(pos.x, -nz)) pos.z = nz;
+    const dirx = -Math.sin(yaw), dirz = -Math.cos(yaw);
+    const nx = pos.x + (dirx * f + Math.cos(yaw) * s) * sp;
+    const nz = pos.z + (dirz * f - Math.sin(yaw) * s) * sp;
+    const stuck = !walkable(pos.x, -pos.z, fz);      // never trap someone who starts inside furniture
+    if (stuck || walkable(nx, -pos.z, fz)) pos.x = nx;
+    if (stuck || walkable(pos.x, -nz, fz)) pos.z = nz;
+    const w = where(pos.x, -pos.z, fz);
+    if (w) fz = w[1];
   }
+  if (walked) pos.y += (fz + EYE - pos.y) * Math.min(1, dt * 14);   // down the steps, smoothly
   camera.position.copy(pos);
   camera.rotation.set(pitch, yaw, 0);
 }
@@ -403,7 +554,7 @@ ring.renderOrder = 11; ring.visible = false;
 scene.add(arc, ring);
 let aim = null;
 const hit = new THREE.Vector3();
-let hitOK = false;
+let hitOK = false, hitFz = 0, vfz = 0;              // vfz: the floor under the headset (Blender z)
 const _o = new THREE.Vector3(), _d = new THREE.Vector3(), _p = new THREE.Vector3(), _prev = new THREE.Vector3();
 
 function updateAim() {
@@ -415,20 +566,23 @@ function updateAim() {
   const arr = arcGeo.attributes.position.array;
   let n = 0;
   hitOK = false;
+  let landed = false;
   _prev.copy(_o);
   for (let i = 0; i < ARC_N; i++) {
     const t = i * 0.045;
     if (straight) _p.copy(_o).addScaledVector(_d, t * 8);
     else _p.set(_o.x + _d.x * 6.5 * t, _o.y + _d.y * 6.5 * t - 4.9 * t * t, _o.z + _d.z * 6.5 * t);
-    if (_p.y <= 0) {
-      const k = _prev.y / (_prev.y - _p.y);
-      _p.lerpVectors(_prev, _p, k); _p.y = 0;
-      arr.set([_p.x, 0.01, _p.z], n * 3); n++;
-      hit.copy(_p);
-      hitOK = walkable(_p.x, -_p.z);
+    const fl = floorUnder(_p.x, -_p.z, _prev.y);       // a floor, a step, the landing or the gallery below
+    if (fl === null) break;                            // through a wall
+    if (_p.y <= fl) {
+      const k = (_prev.y - fl) / (_prev.y - _p.y || 1);
+      _p.lerpVectors(_prev, _p, k); _p.y = fl;
+      arr.set([_p.x, fl + 0.01, _p.z], n * 3); n++;
+      hit.copy(_p); hitFz = fl; landed = true;
+      hitOK = walkable(_p.x, -_p.z, fl);
       break;
     }
-    if (!inRoom(_p.x, -_p.z) || _p.y > 2.85) break;     // through a wall or the ceiling
+    if (_p.y > fl + 2.85) break;                       // through the ceiling
     arr.set([_p.x, _p.y, _p.z], n * 3); n++;
     _prev.copy(_p);
   }
@@ -438,8 +592,8 @@ function updateAim() {
   const col = hitOK ? 0xffffff : 0xff5a4f;
   arcMat.color.setHex(col);
   ring.material.color.setHex(col);
-  ring.visible = n > 1 && _p.y === 0;
-  ring.position.set(hit.x, 0.012, hit.z);
+  ring.visible = n > 1 && landed;
+  ring.position.set(hit.x, hitFz + 0.012, hit.z);
 }
 function headPosition(v) { return v.setFromMatrixPosition(renderer.xr.getCamera().matrixWorld); }
 function endAim(go) {
@@ -447,6 +601,7 @@ function endAim(go) {
     const h = headPosition(new THREE.Vector3());
     rig.position.x += hit.x - h.x;
     rig.position.z += hit.z - h.z;
+    rig.position.y = vfz = hitFz;
   }
   aim = null; hitOK = false;
   arc.visible = false; ring.visible = false;
@@ -490,10 +645,13 @@ function xrStep(dt) {
     _f.y = 0; _f.normalize();
     const sp = (fast ? 2.6 : 1.4) * dt;
     const dx = (_f.x * -my - _f.z * mx) * sp, dzz = (_f.z * -my + _f.x * mx) * sp;
-    const stuck = !walkable(_h.x, -_h.z);
-    if (stuck || walkable(_h.x + dx, -_h.z)) { rig.position.x += dx; _h.x += dx; }
-    if (stuck || walkable(_h.x, -(_h.z + dzz))) rig.position.z += dzz;
+    const stuck = !walkable(_h.x, -_h.z, vfz);
+    if (stuck || walkable(_h.x + dx, -_h.z, vfz)) { rig.position.x += dx; _h.x += dx; }
+    if (stuck || walkable(_h.x, -(_h.z + dzz), vfz)) { rig.position.z += dzz; _h.z += dzz; }
+    const w = where(_h.x, -_h.z, vfz);
+    if (w) vfz = w[1];
   }
+  rig.position.y += (vfz - rig.position.y) * Math.min(1, dt * 14);
   if (Math.abs(turn) > 0.7 && turnReady) {
     const a = -Math.sign(turn) * Math.PI / 6;          // 30 degree snap turn around the head
     const ox = rig.position.x - _h.x, oz = rig.position.z - _h.z;
@@ -508,7 +666,8 @@ function xrStep(dt) {
 
 renderer.xr.addEventListener('sessionstart', () => {
   // start where the desktop view was, feet on the floor, facing the same way
-  rig.position.set(pos.x, 0, pos.z);
+  vfz = walked ? fz : where(pos.x, -pos.z, pos.y - EYE)?.[1] ?? 0;
+  rig.position.set(pos.x, vfz, pos.z);
   rig.rotation.set(0, yaw, 0);
   camera.position.set(0, 0, 0);
   camera.rotation.set(0, 0, 0);
@@ -520,7 +679,8 @@ renderer.xr.addEventListener('sessionend', () => {
   const f = new THREE.Vector3(0, 0, -1).transformDirection(m);
   rig.position.set(0, 0, 0);
   rig.rotation.set(0, 0, 0);
-  pos.set(h.x, EYE, h.z);
+  pos.set(h.x, vfz + EYE, h.z);
+  fz = vfz; walked = true;
   yaw = Math.atan2(-f.x, -f.z); pitch = 0;
   endAim(false);
   document.getElementById('ui').classList.remove('hidden');
@@ -533,10 +693,10 @@ renderer.setAnimationLoop((t) => {
   else { desktopStep(dt); if (touch) watchFrames(t); }
   renderer.render(scene, camera);
 });
-window.__xr = { renderer, rig, camera, scene, walkable, G, THREE };
+window.__xr = { renderer, rig, camera, scene, walkable, where, G, L, THREE };
 // screenshots of several views from one page load (build/multi_shot.mjs): Blender coordinates
 window.__setView = (x, y, z, tx, ty, tz, fov) => {
-  pos = B(x, y, z); lookAt(B(tx, ty, tz));
+  pos = B(x, y, z); lookAt(B(tx, ty, tz)); walked = false;
   if (fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
 };
 </script>
