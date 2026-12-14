@@ -17,9 +17,10 @@ const ZONES = [
   { groups: /^b_(corr|brick|cprops|land|atrium|aprops)$/, box: /^M_b_corr__/ },   // corridor (+ the atrium)
   { groups: /^b_store(_f)?$/, box: /^M_b_store__/ },                               // storage room
   { groups: /^b_labo(_f)?$/, box: /^M_b_labo__/ },                                 // research lab
+  { groups: /^b_(info(_f)?|blinds)$/, box: /^M_b_info__/ },                       // computer room (2026-12-14)
   // stair hall; its shell now reaches the half landing and floor 2's lobby, so the probe stays in the hall,
   // the only part you walk in (at = Blender x, y)
-  { groups: /^b_stairs$/, box: /^M_b_stairs__/, at: [-23.35, -5.0] },
+  { groups: /^b_stairs$/, box: /^M_b_stairs__/, at: [-23.35, -6.0] },
 ];
 
 const SETS = {           // texture set -> which maps exist (export/textures/detail/<set>_d / _n)

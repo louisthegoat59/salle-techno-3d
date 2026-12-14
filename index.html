@@ -47,7 +47,8 @@
     gâchette (ou pincer) puis relâcher pour se téléporter.</p>
   <p id="vrhint" class="hidden"></p>
   <p id="plan">La porte ouverte près de l'éolienne mène au couloir du 3<sup>e</sup> étage (le labo,
-    l'escalier, qu'on peut descendre) ; celle du fond, près du skate, au stockage.</p>
+    la salle informatique, l'escalier, qu'on peut descendre, l'ascenseur) ; celle du fond, près du skate, au
+    stockage.</p>
   <div id="bar"><i></i></div>
 </div></div>
 <div id="joy" class="hidden"><i></i></div>
@@ -131,7 +132,7 @@ if (q.get('cam')) {   // cam=x,y,z,tx,ty,tz in Blender coordinates (used for scr
 // ------------------------------------------------------------------ walkable plan
 // Occupancy grid of the plan (Blender x, y), 5 cm cells: everything between ankle and head height blocks,
 // grown by the body radius. Built from the model itself, so walls, desks, chairs and bikes all stop you.
-const G = { x0: -25.0, y0: -10.1, c: 0.05, nx: 0, ny: 0, free: null };   // the whole floor (2026-12-07)
+const G = { x0: -25.0, y0: -11.8, c: 0.05, nx: 0, ny: 0, free: null };   // the whole floor (2026-12-07)
 function buildGrid(root) {
   const x1 = 17.9, y1 = 7.1;
   const nx = Math.ceil((x1 - G.x0) / G.c), ny = Math.ceil((y1 - G.y0) / G.c);
@@ -172,14 +173,16 @@ function buildGrid(root) {
 // open door at the back, the corridor from the glazed doors to the stair hall, the lab and the other classroom
 // through their open doors. Walls and furniture are the grid's job; these zones keep you inside the model
 // (the shut doors are left out). The stairs and the floors below them are in the next block.
-const DOORWAYS = [[8.30, 9.32], [-2.12, -1.10], [-6.08, -5.06]];
+const DOORWAYS = [[8.30, 9.32], [-2.12, -1.10], [-6.08, -5.06], [-18.62, -17.60]];
 const inRoom = (x, y) => (x > 0.15 && x < 17.45 && y > 0.15 && y < 6.65 && !(x > 9.3 && x < 9.9 && y < 1.95))
   || (x > -22.25 && x < 12.95 && y > -1.97 && y < -0.12)                          // corridor + dark corridor
-  || (x > -24.45 && x < -22.2 && y > -9.75 && y < -0.27)                          // stair hall, to the edge of the flight
+  || (x > -24.45 && x < -22.2 && y > -11.32 && y < -0.27)                         // stair hall, to the flight and the railing
   || DOORWAYS.some(([a, b]) => x > a && x < b && y >= -0.2 && y <= 0.2)
   || (x >= -0.3 && x <= 0.3 && y > 5.70 && y < 6.64)                              // classroom <-> storage
   || (x > -4.47 && x < -0.27 && y > 0.15 && y < 6.65)                             // storage room
-  || (x > -11.79 && x < -4.89 && y > 0.15 && y < 6.65);                           // lab
+  || (x > -11.79 && x < -4.89 && y > 0.15 && y < 6.65)                            // lab
+  || (x > -21.75 && x < -12.21 && y > 0.15 && y < 6.65)                           // computer room (2026-12-14)
+  || (x >= -12.25 && x <= -11.75 && y > 5.70 && y < 6.64);                        // lab <-> computer room
 // walkable(x, y, fz): fz is the floor you are on (Blender z), so the hall and the lower landing under it, at
 // the same x, y, stay apart
 function walkable(x, y, fz = 0) {
@@ -210,20 +213,40 @@ function nearestWalkable(x, y) {
 // gallery (-1.6) to the glazed end; flight 2 goes back -x from the landing down to the lower landing under the
 // hall (-3.2). On a flight the floor is a ramp through the middle of the risers (16 / 30), so the eye glides down
 // and every tread and nosing stays under the 12 cm the grid ignores.
-const S = { XHE: -22.10, XB1: -19.40, XLE: -17.00, XLL: -23.90, XEND: 13.32, YS1: -2.34, YS0: -5.40, YSP: -5.60,
-  YS2: -7.60, YFAR: -6.14, YGAL: -4.34, ZMID: -1.60, ZLOW: -3.20 };
+// 2026-12-14: flight 1 in line with the galleries' lane (YS0..YS1), the lift shaft between the flights (YSP here is
+// flight 2's inner side, the shaft's south face), flight 2 and the lower landing along the outer wall (YS2)
+const S = { XHE: -22.10, XB1: -19.40, XLE: -17.00, XLL: -23.90, XEND: 13.32, YS1: -4.31, YS0: -7.37, YSP: -9.47,
+  YS2: -11.47, YFAR: -6.74, YGAL: -4.94, ZMID: -1.60, ZLOW: -3.20,
+  // 2026-12-14 (u55): at the gallery's far end a flight goes down in a slot along the void (XSL0..XSL1, YSL..YGAL)
+  // from the end landing (x > XSL1, out to our wall YO) to a bridge at -3.2 (XBR0..XFB, YSL..YO), and a second
+  // one on down, straight, to the lowest gallery (-4.8, its last riser at XB2)
+  XSL0: 6.30, XSL1: 12.00, XFB: 9.30, XBR0: 7.85, XB2: 5.15, YSL: -5.89, YO: -2.34, ZBOT: -4.80, XATR0: -11.10 };
 const SLOPE = 0.16 / 0.30;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ramp1 = (x) => clamp(-(x - (S.XHE - 0.15)) * SLOPE, S.ZMID, 0);
 const ramp2 = (x) => clamp(S.ZMID - (S.XB1 + 0.15 - x) * SLOPE, S.ZLOW, S.ZMID);
+const ramp3 = (x) => clamp(S.ZMID - (S.XSL1 + 0.15 - x) * SLOPE, S.ZLOW, S.ZMID);
+const ramp4 = (x) => clamp(S.ZLOW - (S.XBR0 + 0.15 - x) * SLOPE, S.ZBOT, S.ZLOW);
+// floor 2's gallery and its end: the walkway, the slot (the end flight, its landing, the top of the second
+// flight), the bridge, the end landing
+// (the second flight hands over to layer 3 60 cm before the slot's end: the railing across that end, 2 m above, must
+// not block it in this layer's grid)
+const floorEnd = (x, y) => (y <= S.YSL ? S.ZMID : y < S.YGAL ? (x >= S.XBR0 + 0.15 ? ramp3(x) : x >= S.XSL0 + 0.6 ? ramp4(x) : S.ZMID)
+  : x > S.XBR0 - 0.3 && x < S.XFB + 0.05 ? S.ZLOW : S.ZMID);
+// layer 3: the lowest gallery (-4.8) and the lower part of the second flight; the two layers share the flight on
+// x 6.90..7.25, where layer 1 wins the tie (this layer's grid is blocked by the bridge's landing above its floor)
+const floorC = (x, y) => (y > S.YSL && y < S.YGAL && x > S.XB2 - 0.3 && x < S.XBR0 - 0.6 ? ramp4(x) : S.ZBOT);
+const inC = (x, y) => x > S.XATR0 + 0.25 && x < S.XEND - 0.15 && y > S.YFAR && y < S.YGAL;
 // layer 1: flights, landing, passage, floor 2, gallery (none above another); layer 2: the lower landing, under
 // the hall. Each floor is defined beyond its zone so the walls around it land in its grid.
-const floorA = (x, y) => (x > S.XLE ? S.ZMID : y > (S.YS0 + S.YSP) / 2 ? ramp1(x) : ramp2(x));
+const floorA = (x, y) => (x > S.XLE ? floorEnd(x, y) : y > (S.YS0 + S.YSP) / 2 ? ramp1(x) : ramp2(x));
 const floorB = (x) => ramp2(x);
 const inA = (x, y) => (x > -22.25 && x < S.XB1 && y > S.YS0 && y < S.YS1)          // flight 1
   || (x >= S.XHE && x < S.XB1 && y > S.YS2 && y < S.YSP)                            // flight 2
   || (x >= S.XB1 && x <= S.XLE && y > S.YS2 && y < S.YS1)                           // landing
-  || (x > S.XLE - 0.05 && x < S.XEND && y > S.YFAR && y < S.YGAL);                  // passage, floor 2, gallery
+  || (x > S.XLE - 0.05 && x < S.XEND && y > S.YFAR && y < S.YGAL)                   // passage, floor 2, gallery
+  || (x > S.XBR0 && x < S.XFB && y >= S.YGAL - 0.05 && y < S.YO - 0.08)               // the bridge at -3.2
+  || (x > S.XSL1 && x < S.XEND && y >= S.YGAL - 0.05 && y < S.YO - 0.05);             // the end landing
 const inB = (x, y) => x > S.XLL && x < S.XHE + 0.6 && y > S.YS2 && y < S.YSP;       // lower landing, flight 2's foot
 // the floor at (x, y) nearest to fz, within a step: [layer, height] (layer 0 = the third floor's rooms), or null
 function where(x, y, fz = 0) {
@@ -232,6 +255,7 @@ function where(x, y, fz = 0) {
   if (inRoom(x, y)) c(0, 0);
   if (inA(x, y)) c(1, floorA(x, y));
   if (inB(x, y)) c(2, floorB(x));
+  if (inC(x, y)) c(3, floorC(x, y));
   return best;
 }
 // the highest floor at (x, y) that is not above z (a teleport arc lands on it), or null outside every zone
@@ -241,23 +265,25 @@ function floorUnder(x, y, z) {
   if (inRoom(x, y)) c(0);
   if (inA(x, y)) c(floorA(x, y));
   if (inB(x, y)) c(floorB(x));
+  if (inC(x, y)) c(floorC(x, y));
   return h;
 }
 // Occupancy of the stairwell and the floors below, one grid per layer, each cell against its own floor (what is
 // between 12 cm and 1.75 m above it blocks). Sloped and horizontal faces count only where they are over the cell
 // (a tread spans a whole step of the ramp), upright ones along their footprint; nothing is too long (the gallery's
 // 24 m handrail must stop you).
-const L = { x0: -24.0, y0: -7.8, x1: 13.5, y1: -2.1, c: 0.05, nx: 0, ny: 0, free: null };
+const L = { x0: -24.0, y0: -11.8, x1: 13.5, y1: -2.1, c: 0.05, nx: 0, ny: 0, free: null };
 function buildLowGrid(root) {
   const { x0, y0, c } = L;
   const nx = Math.ceil((L.x1 - x0) / c), ny = Math.ceil((L.y1 - y0) / c);
-  const fl = [new Float32Array(nx * ny), new Float32Array(nx * ny)];
+  const fl = [new Float32Array(nx * ny), new Float32Array(nx * ny), new Float32Array(nx * ny)];
   for (let j = 0; j < ny; j++) for (let k = 0; k < nx; k++) {
     const x = x0 + (k + 0.5) * c, y = y0 + (j + 0.5) * c;
     fl[0][j * nx + k] = floorA(x, y);
     fl[1][j * nx + k] = x < S.XHE + 0.9 ? floorB(x) : NaN;
+    fl[2][j * nx + k] = x > S.XATR0 - 0.3 ? floorC(x, y) : NaN;
   }
-  const occ = [new Uint8Array(nx * ny), new Uint8Array(nx * ny)];
+  const occ = [new Uint8Array(nx * ny), new Uint8Array(nx * ny), new Uint8Array(nx * ny)];
   const P = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
   const X = [0, 0, 0], Y = [0, 0, 0], Z = [0, 0, 0];
   const tol = c * 0.72, box = new THREE.Box3();
@@ -267,7 +293,7 @@ function buildLowGrid(root) {
     if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
     box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
     if (box.max.x < x0 || box.min.x > L.x1 || -box.max.z > L.y1 || -box.min.z < y0
-      || box.max.y < S.ZLOW + 0.12 || box.min.y > 1.75) return;
+      || box.max.y < S.ZBOT + 0.12 || box.min.y > 1.75) return;
     const pa = o.geometry.attributes.position, ix = o.geometry.index, n = ix ? ix.count : pa.count;
     for (let i = 0; i < n; i += 3) {
       for (let v = 0; v < 3; v++) {
@@ -275,7 +301,7 @@ function buildLowGrid(root) {
         X[v] = P[v].x; Y[v] = -P[v].z; Z[v] = P[v].y;
       }
       const zmin = Math.min(Z[0], Z[1], Z[2]), zmax = Math.max(Z[0], Z[1], Z[2]);
-      if (zmax < S.ZLOW + 0.12 || zmin > 1.75) continue;
+      if (zmax < S.ZBOT + 0.12 || zmin > 1.75) continue;
       const k0 = Math.max(0, Math.floor((Math.min(X[0], X[1], X[2]) - tol - x0) / c));
       const k1 = Math.min(nx - 1, Math.floor((Math.max(X[0], X[1], X[2]) + tol - x0) / c));
       const j0 = Math.max(0, Math.floor((Math.min(Y[0], Y[1], Y[2]) - tol - y0) / c));
@@ -313,7 +339,7 @@ function buildLowGrid(root) {
           if (Math.hypot(px - ax - t * dx, py - ay - t * dy) > tol) continue;
         }
         const idx = j * nx + k;
-        for (let l = 0; l < 2; l++) {
+        for (let l = 0; l < 3; l++) {
           const f = fl[l][idx];
           if (hi > f + 0.12 && lo < f + 1.75) occ[l][idx] = 1;
         }
